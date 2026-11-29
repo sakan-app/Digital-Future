@@ -561,7 +561,7 @@ async function submitLetter(event){
  finally{button.disabled=false}
 }
 function renderLetterResult(result,language){
- const steps=(result.steps||[]).map(step=>'<li>'+letterEsc(step)+'</li>').join('');
+ const steps=(result.steps||[]).map(step=>'<li>'+letterEsc(String(step).replace(/^\s*\d+[.)]\s*/,''))+'</li>').join('');
  const unclear=(result.unclear||[]).length?'<p class="text-sm"><strong>'+letterEsc(tx('letterUnclear'))+'</strong> '+result.unclear.map(letterEsc).join(' · ')+'</p>':'';
  const deadline=result.deadline||{};
  $('#letterResult').innerHTML='<div class="glass rounded-2xl p-4 mt-4 space-y-3" lang="'+language+'" dir="'+(language==='ar'?'rtl':'ltr')+'"><div class="rounded-xl p-3" style="background:#d4af3726;border:1px solid #d4af3780"><p class="text-xs gold font-semibold">'+letterEsc(tx('letterDeadline'))+'</p><p class="text-xl font-bold">'+letterEsc(deadline.date||tx('letterNoDeadline'))+'</p><p class="text-sm muted">'+letterEsc(deadline.description)+'</p></div><p class="text-sm"><strong>'+letterEsc(result.sender)+'</strong></p><p class="leading-relaxed">'+letterEsc(result.summary)+'</p><ol class="list-decimal ps-5 space-y-1">'+steps+'</ol>'+unclear+'<div><p class="text-xs gold font-semibold mb-1">'+letterEsc(tx('letterReply'))+'</p><pre class="whitespace-pre-wrap text-sm p-3 rounded-xl" style="background:#ffffff10;font-family:inherit" dir="auto">'+letterEsc(result.reply)+'</pre><button type="button" class="btn mt-2" id="letterCopy">'+letterEsc(tx('letterCopy'))+'</button></div><p class="muted text-xs">'+letterEsc(tx('letterDisclaimer'))+'</p></div>';
