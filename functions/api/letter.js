@@ -1,6 +1,7 @@
 // Letter helper API (Cloudflare Pages Function): POST /api/letter
 // Body: { language: "ar" | "en" | "de" | "tr", files: [{ media_type, data }] } where data is base64 without a data: prefix.
-// Letters are sent to Claude and never stored or logged. Usage is capped per visitor and per day (KV binding LETTER_LIMITS).
+// Letters are sent to Claude and never stored or logged. Usage is capped per day site-wide (KV binding LETTER_LIMITS),
+// per visitor and day for anonymous use, and per account and month for signed-in users (Supabase).
 import Anthropic from "@anthropic-ai/sdk";
 
 const MODEL = "claude-opus-5-5";
@@ -25,7 +26,7 @@ async function visitorHash(ip, day) {
 }
 
 // Counts are approximate (KV is eventually consistent), which is enough for a cost cap.
-async function takeQuota(env, request) {
+async function takeQuota(env, request, { perVisitorCheck = true } = {}) {
   const day = new Date().toISOString().slice(0, 10);
   const perVisitor = Number(env.LETTER_LIMIT_PER_VISITOR) || DEFAULT_LIMIT_PER_VISITOR;
   const perDay = Number(env.LETTER_LIMIT_PER_DAY) || DEFAULT_LIMIT_PER_DAY;
@@ -33,12 +34,42 @@ async function takeQuota(env, request) {
   const dayKey = `day:${day}`;
   const [visitorUsed, dayUsed] = (await Promise.all([env.LETTER_LIMITS.get(visitorKey), env.LETTER_LIMITS.get(dayKey)])).map((value) => Number(value) || 0);
   if (dayUsed >= perDay) return "daily_limit_reached";
-  if (visitorUsed >= perVisitor) return "limit_reached";
+  if (perVisitorCheck && visitorUsed >= perVisitor) return "limit_reached";
+  // Signed-in letters are counted on the account, not on the visitor's IP.
   await Promise.all([
-    env.LETTER_LIMITS.put(visitorKey, String(visitorUsed + 1), COUNTER_TTL),
+    perVisitorCheck ? env.LETTER_LIMITS.put(visitorKey, String(visitorUsed + 1), COUNTER_TTL) : null,
     env.LETTER_LIMITS.put(dayKey, String(dayUsed + 1), COUNTER_TTL),
   ]);
   return null;
+}
+
+const DEFAULT_LIMIT_PER_MONTH = 3;
+
+// Returns the signed-in Supabase user id, null when the request has no session, or "invalid" for a bad session.
+async function accountFromRequest(env, request) {
+  const header = request.headers.get("Authorization") || "";
+  const token = header.startsWith("Bearer ") ? header.slice(7) : "";
+  if (!token) return null;
+  if (!env.SUPABASE_URL || !env.SUPABASE_PUBLISHABLE_KEY) return "invalid";
+  const response = await fetch(`${env.SUPABASE_URL}/auth/v1/user`, {
+    headers: { apikey: env.SUPABASE_PUBLISHABLE_KEY, Authorization: `Bearer ${token}` },
+  });
+  if (!response.ok) return "invalid";
+  const user = await response.json().catch(() => null);
+  return user && user.id ? user.id : "invalid";
+}
+
+// Counts one letter for the account in Supabase. Returns { allowed, used, limit }.
+async function takeAccountQuota(env, userId) {
+  const limit = Number(env.LETTER_LIMIT_PER_MONTH) || DEFAULT_LIMIT_PER_MONTH;
+  const response = await fetch(`${env.SUPABASE_URL}/rest/v1/rpc/df_take_letter`, {
+    method: "POST",
+    headers: { apikey: env.SUPABASE_SECRET_KEY, "Content-Type": "application/json" },
+    body: JSON.stringify({ p_user_id: userId, p_limit: limit }),
+  });
+  if (!response.ok) throw new Error(`account quota failed: ${response.status}`);
+  const [row] = await response.json();
+  return { allowed: Boolean(row && row.allowed), used: Number(row && row.used) || 0, limit };
 }
 
 const RESULT_SCHEMA = {
@@ -97,7 +128,7 @@ export async function onRequestOptions({ request }) {
     headers: {
       "Access-Control-Allow-Origin": origin,
       "Access-Control-Allow-Methods": "POST, OPTIONS",
-      "Access-Control-Allow-Headers": "Content-Type",
+      "Access-Control-Allow-Headers": "Content-Type, Authorization",
       "Access-Control-Max-Age": "600",
       "Vary": "Origin",
     },
@@ -140,7 +171,20 @@ export async function onRequestPost({ request, env }) {
   if (total > MAX_TOTAL_BASE64) return json({ error: "files_too_large" }, 413, origin);
   content.push({ type: "text", text: `Reader's language: ${LANGUAGES[language]}. Explain this letter.` });
 
-  const limited = await takeQuota(env, request);
+  const userId = await accountFromRequest(env, request);
+  if (userId === "invalid") return json({ error: "session_expired" }, 401, origin);
+  let account = null;
+  if (userId) {
+    if (!env.SUPABASE_SECRET_KEY) return json({ error: "not_configured" }, 503, origin);
+    try {
+      account = await takeAccountQuota(env, userId);
+    } catch (error) {
+      console.error("letter api:", error.message);
+      return json({ error: "server_error" }, 500, origin);
+    }
+    if (!account.allowed) return json({ error: "monthly_limit_reached", account }, 429, origin);
+  }
+  const limited = await takeQuota(env, request, { perVisitorCheck: !userId });
   if (limited) return json({ error: limited }, 429, origin);
 
   const client = new Anthropic({ apiKey: env.ANTHROPIC_API_KEY });
@@ -158,7 +202,7 @@ export async function onRequestPost({ request, env }) {
     if (response.stop_reason === "max_tokens") return json({ error: "too_long" }, 502, origin);
     const text = response.content.find((block) => block.type === "text");
     if (!text) return json({ error: "no_result" }, 502, origin);
-    return json({ language, result: JSON.parse(text.text) }, 200, origin);
+    return json({ language, result: JSON.parse(text.text), account }, 200, origin);
   } catch (error) {
     // Log only the error type and status, never the letter.
     if (error instanceof Anthropic.RateLimitError) {
