@@ -1,0 +1,13 @@
+# Keep repository-only files off the website (they are in the public GitHub repo, not part of the site).
+/package.json / 301
+/package-lock.json / 301
+/README.md / 301
+/.gitignore / 301
+/.nvmrc / 301
+/_headers / 301
+/security/* / 301
+/api/stripe/* / 301
+/api/paypal/* / 301
+/tests/* / 301
+/tools/* / 301
+/supabase/* / 301
