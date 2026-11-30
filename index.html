@@ -551,7 +551,7 @@ async function renderLetterAccount(){
  $('#letterSendLink').addEventListener('click',async()=>{
   const email=$('#letterEmail').value.trim(),status=$('#letterAccountStatus');
   if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)){status.textContent=tx('accountEmailInvalid');return}
-  const {error}=await auth.auth.signInWithOtp({email,options:{emailRedirectTo:location.origin+'/#letterHelper'}});
+  const {error}=await auth.auth.signInWithOtp({email,options:{emailRedirectTo:(location.hostname.endsWith('digital-future.ai')?'https://digital-future.ai':location.origin)+'/#letterHelper'}});
   status.textContent=error?tx('letterFailed'):tx('accountSent');
  });
 }
