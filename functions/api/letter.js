@@ -49,11 +49,15 @@ async function takeQuota(env, request, { signedIn = false } = {}) {
       headers: { apikey: env.SUPABASE_SECRET_KEY, "Content-Type": "application/json" },
       body: JSON.stringify({ p_keys: ["site", ipKey], p_limits: [perDay, perIp] }),
     });
-    if (!response.ok) throw new Error(`counters failed: ${response.status}`);
-    const full = await response.json();
-    if (full === "site") return "daily_limit_reached";
-    if (full) return "limit_reached";
-    return null;
+    if (response.ok) {
+      const full = await response.json();
+      if (full === "site") return "daily_limit_reached";
+      if (full) return "limit_reached";
+      return null;
+    }
+    // The counter function isn't installed yet (supabase/002): fall back to KV rather than failing.
+    if (response.status !== 404 || !env.LETTER_LIMITS) throw new Error(`counters failed: ${response.status}`);
+    console.error("letter api: df_take_counters missing, using KV counters");
   }
 
   const visitorKey = `visitor:${day}:${ipKey}`;
